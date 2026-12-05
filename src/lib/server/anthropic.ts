@@ -11,7 +11,7 @@ import { SYSTEM_PROMPT, TOOLS } from "./prompts";
 type BlockParam = Anthropic.Beta.Messages.BetaContentBlockParam;
 type Message = Anthropic.Beta.Messages.BetaMessage;
 type ToolUse = Anthropic.Beta.Messages.BetaToolUseBlock;
-type CreateParams = Anthropic.Beta.Messages.MessageCreateParamsNonStreaming;
+type StreamParams = Parameters<Anthropic.Beta.Messages["stream"]>[0];
 
 const DEFAULT_MODEL = "claude-opus-5-5";
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
@@ -28,10 +28,36 @@ function effort(): Effort | null {
   return (EFFORTS as readonly string[]).includes(raw ?? "") ? (raw as Effort) : "medium";
 }
 
-// Server-side refusal fallback: if a safety classifier declines a paper (it can happen
-// with biology or security papers), the API retries on the model Anthropic recommends.
-// Turned off for the rest of the process if the API turns out not to accept the parameter.
-let fallbacksEnabled = process.env.PROBER_FALLBACKS?.trim().toLowerCase() !== "off";
+// Request features that can be switched off if the API rejects them (an older model
+// set in ANTHROPIC_MODEL, or a platform without a feature). A switch stays off for the
+// life of the process, so the ingest call and every turn keep sending the same prefix.
+interface Features {
+  fallbacks: boolean;
+  strict: boolean;
+  effort: boolean;
+  thinking: boolean;
+  longCache: boolean;
+}
+// On globalThis so both API routes share one set of switches.
+const featureStore = globalThis as typeof globalThis & { __proberFeatures?: Features };
+const features: Features = (featureStore.__proberFeatures ??= {
+  // Server-side refusal fallback: if a safety classifier declines a paper (it can happen
+  // with biology or security papers), the API retries on the model Anthropic recommends.
+  fallbacks: process.env.PROBER_FALLBACKS?.trim().toLowerCase() !== "off",
+  strict: true,
+  effort: true,
+  thinking: true,
+  longCache: true,
+});
+type Feature = keyof Features;
+
+const REJECTED_BY: [Feature, RegExp][] = [
+  ["fallbacks", /fallback/i],
+  ["strict", /strict|input_schema|json schema/i],
+  ["effort", /effort|output_config/i],
+  ["thinking", /thinking/i],
+  ["longCache", /ttl/i],
+];
 
 let client: Anthropic | null = null;
 function getClient(): Anthropic {
@@ -39,7 +65,7 @@ function getClient(): Anthropic {
   return client;
 }
 
-/** The PDF as a document block with a 1-hour cache breakpoint. Always the first block of the first message. */
+/** The PDF as a document block with a cache breakpoint. Always the first block of the first message. */
 export function pdfBlock(base64: string): BlockParam {
   return {
     type: "document",
@@ -56,36 +82,48 @@ export function text(text: string): BlockParam {
   return { type: "text", text };
 }
 
-async function send(content: BlockParam[], maxTokens: number): Promise<Message> {
+/** Readers can take minutes per answer, so the cache lives for an hour unless the API refuses that. */
+function withCacheTtl(content: BlockParam[]): BlockParam[] {
+  if (features.longCache) return content;
+  return content.map((block) =>
+    "cache_control" in block && block.cache_control ? { ...block, cache_control: { type: "ephemeral" as const } } : block,
+  );
+}
+
+function buildParams(content: BlockParam[], maxTokens: number): StreamParams {
   const eff = effort();
-  const base: CreateParams = {
+  return {
     model: modelId(),
     max_tokens: maxTokens,
     system: [{ type: "text", text: SYSTEM_PROMPT }],
-    tools: TOOLS,
+    tools: features.strict ? TOOLS : TOOLS.map((tool) => ({ ...tool, strict: false })),
     // Current models reject forced tool_choice, so the call is steered by the prompt,
-    // schema-checked by strict tools, and verified (with one retry) below.
+    // schema-checked by strict tools, and verified (with one retry) by callTool.
     tool_choice: { type: "auto", disable_parallel_tool_use: true },
-    thinking: { type: "adaptive" },
-    ...(eff ? { output_config: { effort: eff } } : {}),
+    ...(features.thinking ? { thinking: { type: "adaptive" as const } } : {}),
+    ...(eff && features.effort ? { output_config: { effort: eff } } : {}),
     ...(process.env.PROBER_SPEED?.trim().toLowerCase() === "fast" ? { speed: "fast" as const } : {}),
-    messages: [{ role: "user", content }],
+    ...(features.fallbacks ? { fallbacks: "default" as const, betas: [FALLBACK_BETA] } : {}),
+    messages: [{ role: "user", content: withCacheTtl(content) }],
   };
-  if (fallbacksEnabled) {
-    const c = getClient();
+}
+
+/**
+ * One streamed request. Streaming keeps the connection alive while the model reads a
+ * whole paper; only the final message is used.
+ */
+async function send(content: BlockParam[], maxTokens: number): Promise<Message> {
+  for (;;) {
     try {
-      return await c.beta.messages.create({ ...base, fallbacks: "default", betas: [FALLBACK_BETA] });
+      return await getClient().beta.messages.stream(buildParams(content, maxTokens)).finalMessage();
     } catch (err) {
       if (!(err instanceof Anthropic.BadRequestError)) throw err;
-      // If the same request works without the fallback parameter, the parameter was the
-      // problem (for example a platform that does not support it): stop sending it.
-      const message = await c.beta.messages.create(base);
-      fallbacksEnabled = false;
-      console.warn("[prober] refusal fallback is not accepted here; continuing without it:", err.message);
-      return message;
+      const rejected = REJECTED_BY.find(([name, pattern]) => features[name] && pattern.test(err.message));
+      if (!rejected) throw err;
+      features[rejected[0]] = false;
+      console.warn(`[prober] the API rejected "${rejected[0]}"; continuing without it: ${err.message}`);
     }
   }
-  return getClient().beta.messages.create(base);
 }
 
 export interface ToolCallResult<T> {

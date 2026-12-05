@@ -17,6 +17,7 @@ export const TurnSchema = z.object({
   ),
   verdict: z.enum(["right", "partial", "wrong"]),
   correction: z.string().trim().min(1, "correction must not be empty"),
+  look_at: z.array(z.object({ page: z.number().int(), quote: z.string() })).default([]),
   next_question: z.object({
     text: z.string().trim().min(1, "next_question.text must not be empty"),
     benchmark_id: z.string(),

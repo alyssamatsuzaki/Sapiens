@@ -2,7 +2,7 @@
 // "Copy report" button.
 
 import { CATEGORY_LABEL, LEVEL_LABEL } from "../types";
-import type { Benchmark, Report, ReportBenchmark, ReportWeakPoint, TurnRecord } from "../types";
+import type { Benchmark, Report, ReportBenchmark, ReportCorrection, ReportWeakPoint, TurnRecord } from "../types";
 import { isDone, percentComplete, type ProgressMap } from "./rules";
 
 function weakness(b: ReportBenchmark): number {
@@ -71,13 +71,16 @@ export function buildReport(args: {
           t.ladder === "teach" ||
           t.grades.some((g) => g.status === "corrected" || g.status === "taught")),
     )
-    .map((t) => ({
+    .map((t): ReportCorrection => ({
       turn: t.n,
       benchmark_title: t.question.benchmark_id ? (titleOf.get(t.question.benchmark_id) ?? null) : null,
       question: t.question.text,
       answer: t.answer,
       verdict: t.verdict,
+      kind:
+        t.ladder === "teach" || t.grades.some((g) => g.status === "taught") ? "taught" : t.ladder === "hint" ? "hint" : "correction",
       correction: t.correction,
+      look_at: t.look_at.map((x) => ({ page: x.page, quote: x.quote })),
     }));
 
   const weakest: ReportWeakPoint[] = rows
@@ -99,6 +102,8 @@ export function buildReport(args: {
     weakest,
   };
 }
+
+const VERDICT_WORD = { right: "right", partial: "partly right", wrong: "wrong" } as const;
 
 export function formatReportText(r: Report): string {
   const lines: string[] = [];
@@ -133,7 +138,8 @@ export function formatReportText(r: Report): string {
     lines.push(`Turn ${c.turn}${c.benchmark_title ? ` (${c.benchmark_title})` : ""}`);
     lines.push(`  Q: ${c.question}`);
     lines.push(`  You: ${c.answer}`);
-    lines.push(`  Correction (${c.verdict}): ${c.correction}`);
+    if (c.look_at.length) lines.push(`  Re-read: ${c.look_at.map((x) => (x.quote ? `p. ${x.page} "${x.quote}"` : `p. ${x.page}`)).join("; ")}`);
+    lines.push(`  ${c.kind === "hint" ? "Hint" : c.kind === "taught" ? "Taught" : `Correction (${VERDICT_WORD[c.verdict]})`}: ${c.correction}`);
   }
   return lines.join("\n");
 }

@@ -11,7 +11,10 @@ import {
   initialProgress,
   isDone,
   ladderStepFor,
+  ensureCitation,
   planTurn,
+  sanitizePassages,
+  stuckStreak,
   rankUnfinished,
   validateEvidence,
   type ProgressMap,
@@ -65,6 +68,7 @@ function turn(args: {
   out: Partial<ModelTurn>;
   previousAgentText?: string;
   benchmarks?: Benchmark[];
+  turns?: Parameters<typeof stuckStreak>[0];
 }) {
   const benchmarks = args.benchmarks ?? BENCHMARKS;
   const plan = planTurn({
@@ -74,6 +78,7 @@ function turn(args: {
     answer: args.answer,
     idk: args.idk ?? false,
     recentQuestions: [args.question],
+    turns: args.turns,
   });
   const outcome = applyTurn({
     benchmarks,
@@ -409,6 +414,26 @@ describe("non-answers and the hint ladder", () => {
     expect(progress.b3.stuck).toBe(0);
   });
 
+  it("gives the hint on the second miss in a row even if the question moved to another benchmark", () => {
+    const first = turn({ progress: initialProgress(BENCHMARKS), n: 4, question: q("b3", 3), answer: "", idk: true, out: { grades: [] } });
+    expect(first.plan.ladder).toBe("rephrase");
+    const history = [{ answer_kind: first.plan.answerKind, ladder: first.plan.ladder }];
+    const second = turn({ progress: first.progress, n: 5, question: q("b1", 4), answer: "idk", out: { grades: [] }, turns: history });
+    expect(second.plan.ladder).toBe("hint");
+    expect(second.plan.ladderBenchmarkId).toBe("b1");
+    expect(second.progress.b1.hinted).toBe(true);
+    expect(second.progress.b1.stuck).toBe(2);
+  });
+
+  it("restarts the ladder after a real attempt and after something was taught", () => {
+    expect(stuckStreak([])).toBe(0);
+    expect(stuckStreak([{ answer_kind: "stuck", ladder: "rephrase" }, { answer_kind: "stuck", ladder: "hint" }])).toBe(2);
+    expect(stuckStreak([{ answer_kind: "stuck", ladder: "rephrase" }, { answer_kind: "attempt", ladder: null }])).toBe(0);
+    expect(stuckStreak([{ answer_kind: "stuck", ladder: "hint" }, { answer_kind: "stuck", ladder: "teach" }])).toBe(0);
+    // A miss on the untargeted opening question does not count towards a benchmark's ladder.
+    expect(stuckStreak([{ answer_kind: "stuck", ladder: null }])).toBe(0);
+  });
+
   it("gives no ladder step when the stuck answer is to the untargeted opening question", () => {
     const r = turn({ progress: initialProgress(BENCHMARKS), n: 1, question: q(null, 0), answer: "", idk: true, out: { grades: [] } });
     expect(r.plan.ladder).toBeNull();
@@ -454,6 +479,82 @@ describe("non-answers and the hint ladder", () => {
     });
     expect(retest.progress.b1.level).toBe(2);
     expect(retest.progress.b1.retest).toBeNull();
+  });
+});
+
+describe("corrections cite the paper", () => {
+  const plain = { page_refs: [4, 5], figure: null };
+  it("leaves a correction alone when it already points into the paper", () => {
+    for (const text of [
+      "No. The strain peaks at merger (p. 4).",
+      "Not quite: see Figure 2.",
+      "Look again at page 7.",
+      "Table 1 lists the masses.",
+      "Section 3 explains the filter.",
+      "Eq. 5 gives the rate.",
+    ]) {
+      expect(ensureCitation(text, plain), text).toBe(text);
+    }
+  });
+  it("adds the benchmark's page when the model forgot to cite one", () => {
+    expect(ensureCitation("No. The strain peaks at merger.", plain)).toBe("No. The strain peaks at merger. (See page 4.)");
+    expect(ensureCitation("No.", { page_refs: [2], figure: { page: 6, label: "Figure 3", axes: "", independent_measurement: "", if_claim_false: "" } })).toBe(
+      "No. (See Figure 3, page 6.)",
+    );
+  });
+  it("cannot invent a reference when there is nothing to point at", () => {
+    expect(ensureCitation("No.", null)).toBe("No.");
+    expect(ensureCitation("No.", { page_refs: [], figure: null })).toBe("No.");
+  });
+});
+
+describe("passages to re-read after a missed answer", () => {
+  const attempt = { answerKind: "attempt", ladder: null } as const;
+  const target = { page_refs: [4, 5, 6], figure: null };
+  const raw = [
+    { page: 4, quote: "  \u201CThe strain peaks when the two masses merge.\u201D " },
+    { page: 99, quote: "a passage on a page the paper does not have" },
+    { page: 5, quote: "too short" },
+    { page: 4, quote: "The strain peaks when the two masses merge." },
+  ];
+
+  it("sends the reader to the quoted text when the answer was wrong or partly right", () => {
+    for (const verdict of ["wrong", "partial"] as const) {
+      // Quote marks and stray spaces are trimmed, and the repeated passage is listed once.
+      expect(sanitizePassages({ raw, plan: attempt, verdict, benchmark: target, pageCount: 10 })).toEqual([
+        { page: 4, quote: "The strain peaks when the two masses merge." },
+      ]);
+    }
+  });
+
+  it("drops pages outside the PDF, quotes too short to find, and anything past three", () => {
+    const many = [2, 3, 4, 5, 6].map((page) => ({ page, quote: "five words of running text" }));
+    const out = sanitizePassages({ raw: many, plan: attempt, verdict: "wrong", benchmark: target, pageCount: 4 });
+    expect(out.map((x) => x.page)).toEqual([2, 3, 4]);
+    expect(sanitizePassages({ raw: many, plan: attempt, verdict: "wrong", benchmark: null, pageCount: 10 })).toHaveLength(3);
+  });
+
+  it("shows nothing after a right answer, a first miss or an acknowledgement, whatever the model sent", () => {
+    expect(sanitizePassages({ raw, plan: attempt, verdict: "right", benchmark: target, pageCount: 10 })).toEqual([]);
+    expect(sanitizePassages({ raw, plan: { answerKind: "stuck", ladder: "rephrase" }, verdict: "wrong", benchmark: target, pageCount: 10 })).toEqual([]);
+    expect(sanitizePassages({ raw, plan: { answerKind: "stuck", ladder: null }, verdict: "wrong", benchmark: target, pageCount: 10 })).toEqual([]);
+    expect(sanitizePassages({ raw, plan: { answerKind: "ack", ladder: null }, verdict: "wrong", benchmark: target, pageCount: 10 })).toEqual([]);
+  });
+
+  it("highlights where to look with a hint or a taught point", () => {
+    expect(sanitizePassages({ raw, plan: { answerKind: "stuck", ladder: "hint" }, verdict: "wrong", benchmark: target, pageCount: 10 })).toHaveLength(1);
+    expect(sanitizePassages({ raw, plan: { answerKind: "stuck", ladder: "teach" }, verdict: "wrong", benchmark: target, pageCount: 10 })).toHaveLength(1);
+  });
+
+  it("falls back to the benchmark's pages when the model named no usable passage", () => {
+    expect(sanitizePassages({ raw: [], plan: attempt, verdict: "wrong", benchmark: target, pageCount: 10 })).toEqual([
+      { page: 4, quote: "" },
+      { page: 5, quote: "" },
+    ]);
+    expect(sanitizePassages({ raw: undefined, plan: attempt, verdict: "wrong", benchmark: BENCHMARKS[3], pageCount: 10 })).toEqual([
+      { page: BENCHMARKS[3].figure!.page, quote: "" },
+    ]);
+    expect(sanitizePassages({ raw: [], plan: attempt, verdict: "wrong", benchmark: null, pageCount: 10 })).toEqual([]);
   });
 });
 
@@ -543,7 +644,7 @@ describe("client payloads", () => {
       benchmarks: BENCHMARKS,
       progress: first.progress,
       turns: [
-        { n: 1, question: q("b4", 0), answer: ANSWER, answer_kind: "attempt", ladder: null, verdict: "right", correction: "ok", grades: first.grades },
+        { n: 1, question: q("b4", 0), answer: ANSWER, answer_kind: "attempt", ladder: null, verdict: "right", correction: "ok", look_at: [], grades: first.grades },
       ],
       gaveUp: true,
     });
@@ -583,10 +684,10 @@ describe("report", () => {
       progress,
       gaveUp: true,
       turns: [
-        { n: 1, question: q(null, 0), answer: "a", answer_kind: "attempt", ladder: null, verdict: "right", correction: "Good.", grades: [] },
-        { n: 2, question: q("b3", 1), answer: "b", answer_kind: "attempt", ladder: null, verdict: "wrong", correction: "No, see page 4.", grades: [] },
-        { n: 3, question: q("b3", 2), answer: "I understand", answer_kind: "ack", ladder: null, verdict: "wrong", correction: "Say it in your own words.", grades: [] },
-        { n: 4, question: q("b4", 3), answer: "", answer_kind: "stuck", ladder: "hint", verdict: "wrong", correction: "Hint: look at the y-axis units.", grades: [] },
+        { n: 1, question: q(null, 0), answer: "a", answer_kind: "attempt", ladder: null, verdict: "right", correction: "Good.", look_at: [], grades: [] },
+        { n: 2, question: q("b3", 1), answer: "b", answer_kind: "attempt", ladder: null, verdict: "wrong", correction: "No, see page 4.", look_at: [], grades: [] },
+        { n: 3, question: q("b3", 2), answer: "I understand", answer_kind: "ack", ladder: null, verdict: "wrong", correction: "Say it in your own words.", look_at: [], grades: [] },
+        { n: 4, question: q("b4", 3), answer: "", answer_kind: "stuck", ladder: "hint", verdict: "wrong", correction: "Hint: look at the y-axis units.", look_at: [], grades: [] },
       ],
     });
     expect(report.outcome).toBe("gave_up");

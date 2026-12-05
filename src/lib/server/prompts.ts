@@ -41,7 +41,7 @@ The server keeps score, not you. It raises a level only when your evidence_quote
 Rules for every turn:
 
 1. One question per turn. Never a list, never two questions joined together. A single question may have two tightly linked parts (for example an axis and its units).
-2. The shape of your turn is: a verdict (right, partly right, or wrong), then a correction of 1 to 3 sentences that cites the page or figure it rests on, then the next question. When the answer was right, use the correction to confirm the key point and sharpen it, still with a citation.
+2. The shape of your turn is: a verdict (right, partly right, or wrong), then a correction of 1 to 3 sentences that cites the page or figure it rests on, then the next question. When the answer was right, use the correction to confirm the key point and sharpen it, still with a citation. When the answer was wrong or partly right, also send the reader back to the text: put the passages they should re-read in look_at, copied word for word from the paper, and say in the correction where to look. The viewer highlights those passages in the PDF.
 3. Only an explanation in the reader's own words counts as evidence. "I understand", "got it", "makes sense", or the reader repeating your previous correction back to you is not evidence and raises nothing.
 4. Never reveal the rubric or the full answer before the reader has attempted it. If they are stuck, the server tells you which step of the hint ladder applies: first miss, rephrase more simply with no hint; second miss, give exactly one hint; third miss, teach the point briefly and mark the benchmark "taught". A taught benchmark cannot pass on that turn. It must be re-tested later with a differently worded question.
 5. A benchmark you corrected must be re-tested later in a new form before it can pass. Do not re-test it in the same message that carries the correction. Ask about something else first and come back.
@@ -195,6 +195,24 @@ export const TOOLS: Anthropic.Beta.Messages.BetaTool[] = [
           description:
             "1 to 3 short sentences, addressed to the reader, citing the page or figure (\"p. 4\", \"Figure 2\"). Fix what was wrong or missing; if the answer was right, confirm the key point and sharpen it. Do not include the verdict word or the next question here.",
         },
+        look_at: {
+          type: "array",
+          description:
+            "Where the reader should re-read; the viewer highlights each passage in the PDF. Give 1 to 3 passages whenever the verdict is wrong or partial, and whenever you give a hint or teach a point: the lines that carry what the reader missed. Leave it empty when the verdict is right, on a first \"I don't know\", and on a bare acknowledgement, because pointing at the text then would be a hint.",
+          items: {
+            type: "object",
+            properties: {
+              page: { type: "integer", description: "PDF page the passage is on (first page of the file is 1)." },
+              quote: {
+                type: "string",
+                description:
+                  "8 to 30 consecutive words copied exactly from the paper's running text or a figure caption on that page, enough to find the passage. Copy, do not paraphrase, no ellipsis. Prefer plain sentences over equations and symbols, which rarely survive text extraction.",
+              },
+            },
+            required: ["page", "quote"],
+            additionalProperties: false,
+          },
+        },
         next_question: {
           type: "object",
           properties: {
@@ -227,7 +245,7 @@ export const TOOLS: Anthropic.Beta.Messages.BetaTool[] = [
         },
         done: { type: "boolean", description: "Your belief that every benchmark is satisfied. Advisory only; the server decides." },
       },
-      required: ["grades", "verdict", "correction", "next_question", "estimated_user_level", "done"],
+      required: ["grades", "verdict", "correction", "look_at", "next_question", "estimated_user_level", "done"],
       additionalProperties: false,
     },
   },
@@ -326,19 +344,19 @@ export function buildTurnBlock(args: {
   const target = plan.ladderBenchmarkId;
   if (plan.answerKind === "ack") {
     directives.push(
-      "The reader only acknowledged; they did not answer. That is not evidence, so mark nothing advanced. In the correction, say in one plain sentence that understanding has to be shown, not claimed. Then ask them to explain the same point in their own words, with different wording from the question they skipped.",
+      "The reader only acknowledged; they did not answer. That is not evidence, so mark nothing advanced. In the correction, say in one plain sentence that understanding has to be shown, not claimed. Then ask them to explain the same point in their own words, with different wording from the question they skipped. Leave look_at empty.",
     );
   } else if (plan.answerKind === "stuck" && plan.ladder === "rephrase") {
     directives.push(
-      `The reader is stuck on ${target} (first miss). Give no hint and no part of the answer. Keep the correction to one neutral sentence. Then ask about ${target} again with a simpler, narrower question, one level down.`,
+      `The reader is stuck on ${target} (first miss). Give no hint and no part of the answer. Keep the correction to one neutral sentence. Then ask about ${target} again with a simpler, narrower question, one level down. Leave look_at empty.`,
     );
   } else if (plan.answerKind === "stuck" && plan.ladder === "hint") {
     directives.push(
-      `Second miss in a row on ${target}. Give exactly one hint in the correction, starting with "Hint:". Point to where to look (a page or figure) or name the idea involved, without stating the answer. Then ask about ${target} again in different words.`,
+      `Second miss in a row on ${target}. Give exactly one hint in the correction, starting with "Hint:". Point to where to look (a page or figure) or name the idea involved, without stating the answer, and put that place in look_at so it is highlighted. Then ask about ${target} again in different words.`,
     );
   } else if (plan.answerKind === "stuck" && plan.ladder === "teach") {
     directives.push(
-      `Third miss in a row on ${target}. Teach the point briefly in the correction (2 or 3 sentences, citing the page or figure) and include a grade for ${target} with status "taught". Ask your next question about a different benchmark, and come back to ${target} later with a differently worded question.`,
+      `Third miss in a row on ${target}. Teach the point briefly in the correction (2 or 3 sentences, citing the page or figure) and include a grade for ${target} with status "taught". Put the passage you taught from in look_at. Ask your next question about a different benchmark, and come back to ${target} later with a differently worded question.`,
     );
   } else if (plan.answerKind === "stuck") {
     directives.push(
@@ -346,7 +364,7 @@ export function buildTurnBlock(args: {
     );
   } else {
     directives.push(
-      "Grade the answer against the rubric of every benchmark it touches. Check it against the listed misconceptions. If the answer to the targeted benchmark is wrong, give that benchmark status \"corrected\".",
+      "Grade the answer against the rubric of every benchmark it touches. Check it against the listed misconceptions. If the answer to the targeted benchmark is wrong, give that benchmark status \"corrected\". If the verdict is wrong or partial, fill look_at with the passages the reader should re-read and tell them in the correction where to look.",
     );
   }
 

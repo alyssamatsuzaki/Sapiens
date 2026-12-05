@@ -48,6 +48,16 @@ export interface FigureRef {
   label: string;
 }
 
+/**
+ * A place in the paper the reader is sent back to after a missed answer.
+ * `quote` is words copied from the paper so the viewer can find and highlight them;
+ * an empty quote means "this page".
+ */
+export interface Passage {
+  page: number;
+  quote: string;
+}
+
 // ---------- Server-only ----------
 
 export interface FigureDetail {
@@ -121,6 +131,8 @@ export interface TurnRecord {
   ladder: LadderStep | null;
   verdict: Verdict;
   correction: string;
+  /** Passages the reader was told to re-read. */
+  look_at: Passage[];
   grades: AppliedGrade[];
 }
 
@@ -137,6 +149,7 @@ export interface ModelTurn {
   grades: ModelGrade[];
   verdict: Verdict;
   correction: string;
+  look_at?: Passage[];
   next_question: {
     text: string;
     benchmark_id: string;
@@ -186,6 +199,8 @@ export interface PublicTurn {
   grades: PublicGrade[];
   verdict: Verdict;
   correction: string;
+  /** Where to re-read after a missed answer. The viewer highlights these. */
+  look_at: Passage[];
   next_question: PublicQuestion | null;
   estimated_user_level: UserLevel;
   done: boolean;
@@ -211,7 +226,10 @@ export interface ReportCorrection {
   question: string;
   answer: string;
   verdict: Verdict;
+  /** What kind of help this was: a plain correction, a hint, or a taught point. */
+  kind: "correction" | "hint" | "taught";
   correction: string;
+  look_at: Passage[];
 }
 
 export interface ReportWeakPoint {

@@ -10,9 +10,11 @@ import type {
   LadderStep,
   Level,
   ModelTurn,
+  Passage,
   PendingRetest,
   Progress,
   Question,
+  TurnRecord,
   Verdict,
 } from "../types";
 
@@ -232,6 +234,8 @@ export interface TurnPlan {
   /** Hint ladder step, set when the learner is stuck on a benchmark. */
   ladder: LadderStep | null;
   ladderBenchmarkId: string | null;
+  /** Which miss this is (1, 2, 3...) when `ladder` is set, otherwise 0. */
+  stuckCount: number;
   /** Unfinished benchmark ids, weakest first. */
   ranking: string[];
   /** A figure benchmark to ask about now, when figure questions are overdue. */
@@ -270,6 +274,21 @@ export function figureDue(benchmarks: Benchmark[], progress: ProgressMap, recent
   return rankUnfinished(benchmarks, progress).find((id) => byId.get(id)?.category === "figure") ?? null;
 }
 
+/**
+ * "I don't know" answers in a row on benchmark questions, since the last time something
+ * was taught. The model is told to stay on the same benchmark after a miss; if it moves
+ * on anyway, the reader still gets a hint on the second miss in a row.
+ */
+export function stuckStreak(turns: Pick<TurnRecord, "answer_kind" | "ladder">[]): number {
+  let n = 0;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i];
+    if (t.answer_kind !== "stuck" || t.ladder === null || t.ladder === "teach") break;
+    n++;
+  }
+  return n;
+}
+
 export function planTurn(args: {
   benchmarks: Benchmark[];
   progress: ProgressMap;
@@ -278,19 +297,24 @@ export function planTurn(args: {
   idk: boolean;
   /** Questions asked so far, oldest first, ending with the one being answered. */
   recentQuestions: Question[];
+  /** Completed turns, oldest first. */
+  turns?: Pick<TurnRecord, "answer_kind" | "ladder">[];
 }): TurnPlan {
-  const { benchmarks, progress, question, answer, idk, recentQuestions } = args;
+  const { benchmarks, progress, question, answer, idk, recentQuestions, turns = [] } = args;
   const answerKind = classifyAnswer(answer, idk);
   let ladder: LadderStep | null = null;
   let ladderBenchmarkId: string | null = null;
+  let stuckCount = 0;
   if (answerKind === "stuck" && question.benchmark_id && progress[question.benchmark_id]) {
     ladderBenchmarkId = question.benchmark_id;
-    ladder = ladderStepFor(progress[question.benchmark_id].stuck + 1);
+    stuckCount = Math.max(progress[question.benchmark_id].stuck, stuckStreak(turns)) + 1;
+    ladder = ladderStepFor(stuckCount);
   }
   return {
     answerKind,
     ladder,
     ladderBenchmarkId,
+    stuckCount,
     ranking: rankUnfinished(benchmarks, progress),
     figureDueId: figureDue(benchmarks, progress, recentQuestions),
   };
@@ -298,12 +322,67 @@ export function planTurn(args: {
 
 // ---------- Applying a turn (after the model call) ----------
 
+const CITES = /(?:\bpp?\.|\bpages?|\bfig(?:ure|s)?\.?|\btables?|\bsections?|\bsec\.|\beq(?:uation|n)?s?\.?|\bappendix|§)\s*\(?[0-9A-Z]/i;
+
+/**
+ * Every correction of a missed answer must point into the paper. If the model's text
+ * has no page, figure, table, section or equation reference, add the benchmark's page.
+ */
+export function ensureCitation(correction: string, benchmark: Pick<Benchmark, "page_refs" | "figure"> | null): string {
+  const text = correction.trim();
+  if (CITES.test(text) || !benchmark) return text;
+  if (benchmark.figure) return `${text} (See ${benchmark.figure.label}, page ${benchmark.figure.page}.)`;
+  if (benchmark.page_refs.length === 0) return text;
+  return `${text} (See page ${benchmark.page_refs[0]}.)`;
+}
+
 export interface TurnOutcome {
   progress: ProgressMap;
   grades: AppliedGrade[];
   verdict: Verdict;
   nextQuestion: Question | null;
   done: boolean;
+}
+
+export const MAX_PASSAGES = 3;
+
+/**
+ * Where to send the reader after a missed answer. The model proposes passages (words
+ * copied from the paper, with a page); the server decides whether any may be shown:
+ * only after a real attempt that was not right, or with a hint or a taught point. A
+ * right answer, a first "I don't know" and "I understand" get none, since pointing at
+ * the text would be a hint. If the model named nothing usable, fall back to the pages
+ * of the benchmark that was asked about, so a wrong answer always comes with a place to look.
+ */
+export function sanitizePassages(args: {
+  raw: { page: number; quote: string }[] | undefined;
+  plan: Pick<TurnPlan, "answerKind" | "ladder">;
+  verdict: Verdict;
+  benchmark: Pick<Benchmark, "page_refs" | "figure"> | null;
+  pageCount: number;
+}): Passage[] {
+  const { raw, plan, verdict, benchmark, pageCount } = args;
+  const allowed = (plan.answerKind === "attempt" && verdict !== "right") || plan.ladder === "hint" || plan.ladder === "teach";
+  if (!allowed) return [];
+
+  const out: Passage[] = [];
+  for (const item of raw ?? []) {
+    const page = Math.trunc(item.page);
+    const quote = item.quote
+      .replace(/\s+/g, " ")
+      .replace(/^[\s"'\u2018\u2019\u201C\u201D.\u2026]+|[\s"'\u2018\u2019\u201C\u201D\u2026]+$/g, "")
+      .slice(0, 400);
+    if (!(page >= 1 && page <= pageCount)) continue;
+    // Too short to find reliably in the page text.
+    if (quote.split(" ").length < 3) continue;
+    if (out.some((x) => x.page === page && x.quote === quote)) continue;
+    out.push({ page, quote });
+    if (out.length === MAX_PASSAGES) break;
+  }
+  if (out.length > 0 || !benchmark) return out;
+
+  const pages = benchmark.figure ? [benchmark.figure.page] : benchmark.page_refs.slice(0, 2);
+  return pages.filter((p) => p >= 1 && p <= pageCount).map((page) => ({ page, quote: "" }));
 }
 
 function markTaught(p: Progress, turnNumber: number, questionText: string) {
@@ -430,7 +509,7 @@ export function applyTurn(args: {
   if (plan.ladder && plan.ladderBenchmarkId && progress[plan.ladderBenchmarkId]) {
     const p = progress[plan.ladderBenchmarkId];
     p.seen = true;
-    p.stuck += 1;
+    p.stuck = Math.max(p.stuck + 1, plan.stuckCount);
     if (plan.ladder === "hint") p.hinted = true;
     if (plan.ladder === "teach") {
       const already = grades.find((x) => x.benchmark_id === plan.ladderBenchmarkId)?.status === "taught";

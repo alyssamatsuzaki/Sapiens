@@ -1,6 +1,7 @@
 // Ingest: check the PDF, have the model read it and build the hidden understanding map.
 
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { PDFDocument } from "pdf-lib";
 import { MAX_BENCHMARKS, MAX_PDF_BYTES, MAX_PDF_PAGES, MIN_BENCHMARKS } from "../constants";
 import { toPublicMap, toPublicQuestion } from "../engine/public";
@@ -109,6 +110,25 @@ export function normalizeMap(raw: RawMap, pageCount: number): Benchmark[] {
   return assignRequiredLevels(benchmarks);
 }
 
+/**
+ * Demo knob: PROBER_MAX_REQUIRED_LEVEL=1..3 lowers every required level to at most that,
+ * so a session can reach the end screen in a few turns. Unset, the spec's levels apply.
+ */
+function requiredLevelCap(): Level | null {
+  const n = Number(process.env.PROBER_MAX_REQUIRED_LEVEL);
+  return n === 1 || n === 2 || n === 3 ? n : null;
+}
+
+/**
+ * Test hook: with PROBER_E2E_DUMP=<file>, the private map is written to that local file so
+ * the end-to-end test can check that none of it shows up in what the browser receives.
+ * It is never sent over the network.
+ */
+async function dumpForTest(benchmarks: Benchmark[]): Promise<void> {
+  const file = process.env.PROBER_E2E_DUMP;
+  if (file) await writeFile(file, JSON.stringify({ benchmarks }, null, 1));
+}
+
 export async function ingestPdf(bytes: Uint8Array, clientPageHint: number | null): Promise<IngestResponse> {
   const pageCount = await checkPdf(bytes, clientPageHint);
   const id = randomUUID();
@@ -126,6 +146,9 @@ export async function ingestPdf(bytes: Uint8Array, clientPageHint: number | null
     });
 
     const benchmarks = normalizeMap(raw, pageCount);
+    const cap = requiredLevelCap();
+    if (cap) for (const b of benchmarks) b.required_level = Math.min(b.required_level, cap) as Level;
+    await dumpForTest(benchmarks);
     const opening: Question = {
       text: raw.opening_question.trim(),
       benchmark_id: null,

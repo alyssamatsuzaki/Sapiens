@@ -3,7 +3,7 @@
 import { MAX_ANSWER_CHARS } from "../constants";
 import { toPublicGrades, toPublicMap, toPublicQuestion } from "../engine/public";
 import { buildReport } from "../engine/report";
-import { applyTurn, planTurn } from "../engine/rules";
+import { applyTurn, ensureCitation, planTurn, sanitizePassages } from "../engine/rules";
 import type { TurnResponse } from "../types";
 import { cachedText, callTool, pdfBlock, text } from "./anthropic";
 import { ProberError } from "./errors";
@@ -55,7 +55,15 @@ export async function runTurn(input: {
   try {
     const turnNumber = session.turns.length + 1;
     const recentQuestions = [...session.turns.map((t) => t.question), question];
-    const plan = planTurn({ benchmarks: session.benchmarks, progress: session.progress, question, answer, idk, recentQuestions });
+    const plan = planTurn({
+      benchmarks: session.benchmarks,
+      progress: session.progress,
+      question,
+      answer,
+      idk,
+      recentQuestions,
+      turns: session.turns,
+    });
 
     const turnBlock = buildTurnBlock({
       benchmarks: session.benchmarks,
@@ -88,6 +96,22 @@ export async function runTurn(input: {
       pageCount: session.pageCount,
     });
 
+    // A missed answer is always corrected with a pointer into the paper.
+    const target = session.benchmarks.find((b) => b.id === question.benchmark_id) ?? null;
+    const correction =
+      plan.answerKind === "attempt" && outcome.verdict !== "right"
+        ? ensureCitation(model.correction, target)
+        : model.correction.trim();
+
+    // ...and with the passages to re-read, which the viewer highlights.
+    const lookAt = sanitizePassages({
+      raw: model.look_at,
+      plan,
+      verdict: outcome.verdict,
+      benchmark: target,
+      pageCount: session.pageCount,
+    });
+
     session.progress = outcome.progress;
     session.userLevel = model.estimated_user_level;
     session.turns.push({
@@ -97,7 +121,8 @@ export async function runTurn(input: {
       answer_kind: plan.answerKind,
       ladder: plan.ladder,
       verdict: outcome.verdict,
-      correction: model.correction.trim(),
+      correction,
+      look_at: lookAt,
       grades: outcome.grades,
     });
     session.currentQuestion = outcome.nextQuestion;
@@ -110,7 +135,8 @@ export async function runTurn(input: {
         ladder: plan.ladder,
         grades: toPublicGrades(outcome.grades),
         verdict: outcome.verdict,
-        correction: model.correction.trim(),
+        correction,
+        look_at: lookAt.map((x) => ({ page: x.page, quote: x.quote })),
         next_question: outcome.nextQuestion ? toPublicQuestion(outcome.nextQuestion) : null,
         estimated_user_level: model.estimated_user_level,
         done: outcome.done,
