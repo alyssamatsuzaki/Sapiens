@@ -22,22 +22,6 @@ npm run dev
 
 Go to http://localhost:3000 and drop in a PDF (up to 20 MB and 60 pages).
 
-## 90-second demo script
-
-Do this before you present: start the app, upload the paper, and wait for the first question. Reading the paper is the slowest step, and you do not want to spend your 90 seconds on it. Rehearse once with your key so you know how long a turn takes. If turns feel slow on stage, set `PROBER_EFFORT=low` in `.env.local` and restart.
-
-| Time | Do | Say |
-| --- | --- | --- |
-| 0:00 | Show the three panes: paper, questions, map. | "Reading a paper feels like understanding it. Prober checks. It never summarizes. It asks." |
-| 0:10 | Type a solid answer to "Tell me what you already know about this paper." Press Enter. | "It built a hidden map of what understanding this paper means. Every answer is graded against it. Watch the bars on the right." |
-| 0:30 | Answer the next question wrong on purpose. | "Wrong answer: a red verdict, a two-sentence correction with the page, and the exact passage to re-read, highlighted in the paper." |
-| 0:50 | Type `I understand.` and press Enter. | "Saying you understand is not evidence. Nothing moves." |
-| 1:00 | Press **I don't know** twice. | "First it rephrases. Second time, one hint. Third time it teaches the point, then tests it again later in different words." |
-| 1:15 | When a figure question arrives, point at the left pane. | "Figure questions jump the paper to the figure. You have to read the axes." |
-| 1:25 | Press **Give up on this session**, confirm, then **Copy report**. | "The session only ends when every bar is full. The report lists each correction and your three weakest points." |
-
-To show the "You understand this paper." screen live, set `PROBER_MAX_REQUIRED_LEVEL=1` in `.env.local` and restart. Every benchmark then needs only one good answer, so a session finishes in about ten turns. With the full levels, expect 25 or more.
-
 ## How it works
 
 1. **Ingest** (`POST /api/ingest`). The PDF goes to Claude once as a document block. The model returns a structured understanding map: 8 to 14 benchmarks covering the question, the claim, each major method, the key figures, evidence, controls, limits and novelty. Each benchmark has a rubric, common misconceptions, page references and a required level (1 recall, 2 explain, 3 apply, 4 critique). The claim and one figure require level 4.
