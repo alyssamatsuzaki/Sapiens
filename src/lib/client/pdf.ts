@@ -86,3 +86,174 @@ export async function locateLabel(doc: PDFDocumentProxy, pageNumber: number, lab
     return null;
   }
 }
+
+// ---------- Finding a quoted passage in the page text ----------
+
+/** A box on a page, as fractions of the page's width and height. */
+export interface Rect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface PassageSpot {
+  /** The page the words were actually found on; it can differ from the page the model gave. */
+  page: number;
+  rects: Rect[];
+}
+
+interface PageIndex {
+  /** Letters and digits of the page, lower-cased, with everything else removed. */
+  stream: string;
+  /** For each character of `stream`: which text item it came from, and where in that item. */
+  item: number[];
+  offset: number[];
+  boxes: { x: number; y: number; width: number; height: number; length: number }[];
+  convert: (rect: number[]) => number[];
+  pageWidth: number;
+  pageHeight: number;
+}
+
+/** Comparing letters and digits only makes the search immune to spacing, line-break hyphens and quote styles. */
+function lettersOnly(s: string): string {
+  return s
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+const pageIndexes = new WeakMap<PDFDocumentProxy, Map<number, Promise<PageIndex>>>();
+
+function indexPage(doc: PDFDocumentProxy, pageNumber: number): Promise<PageIndex> {
+  let perDoc = pageIndexes.get(doc);
+  if (!perDoc) pageIndexes.set(doc, (perDoc = new Map()));
+  let index = perDoc.get(pageNumber);
+  if (!index) {
+    index = (async () => {
+      const page = await doc.getPage(pageNumber);
+      const viewport = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+      const out: PageIndex = {
+        stream: "",
+        item: [],
+        offset: [],
+        boxes: [],
+        convert: ([x0, y0, x1, y1]) => [...viewport.convertToViewportPoint(x0, y0), ...viewport.convertToViewportPoint(x1, y1)],
+        pageWidth: viewport.width,
+        pageHeight: viewport.height,
+      };
+      for (const it of content.items) {
+        if (!("str" in it) || !it.str) continue;
+        const height = it.height || Math.hypot(it.transform[2], it.transform[3]) || 10;
+        const box = out.boxes.push({ x: it.transform[4], y: it.transform[5], width: it.width, height, length: it.str.length }) - 1;
+        for (let c = 0; c < it.str.length; c++) {
+          for (const ch of lettersOnly(it.str[c])) {
+            out.stream += ch;
+            out.item.push(box);
+            out.offset.push(c);
+          }
+        }
+      }
+      return out;
+    })();
+    perDoc.set(pageNumber, index);
+  }
+  return index;
+}
+
+/** Start and end (exclusive) of the quote in the page's letter stream, or null. */
+export function findInStream(stream: string, quote: string): [number, number] | null {
+  const q = lettersOnly(quote);
+  if (q.length < 8) return null;
+  const exact = stream.indexOf(q);
+  if (exact >= 0) return [exact, exact + q.length];
+
+  // The model's copy can differ from the extracted text by a symbol or a dropped word.
+  // Find a long piece of the quote, then grow the match in both directions.
+  for (const size of [48, 28]) {
+    if (q.length < size + 4) continue;
+    for (const from of [0, Math.floor((q.length - size) / 2), q.length - size]) {
+      const at = stream.indexOf(q.slice(from, from + size));
+      if (at < 0) continue;
+      let start = at;
+      let qStart = from;
+      while (start > 0 && qStart > 0 && stream[start - 1] === q[qStart - 1]) {
+        start--;
+        qStart--;
+      }
+      let end = at + size;
+      let qEnd = from + size;
+      while (end < stream.length && qEnd < q.length && stream[end] === q[qEnd]) {
+        end++;
+        qEnd++;
+      }
+      return [start, end];
+    }
+  }
+  return null;
+}
+
+function rectsFor(index: PageIndex, start: number, end: number): Rect[] {
+  // Per text item, the first and last character of the item that the match covers.
+  const spans = new Map<number, [number, number]>();
+  for (let i = start; i < end; i++) {
+    const span = spans.get(index.item[i]);
+    if (!span) spans.set(index.item[i], [index.offset[i], index.offset[i]]);
+    else span[1] = index.offset[i];
+  }
+  const raw: Rect[] = [];
+  for (const [boxIndex, [first, last]] of spans) {
+    const b = index.boxes[boxIndex];
+    if (b.width <= 0) continue;
+    // Character positions inside an item are estimated from its width.
+    const x0 = b.x + b.width * (first / b.length);
+    const x1 = b.x + b.width * ((last + 1) / b.length);
+    const [ax, ay, bx, by] = index.convert([x0, b.y - b.height * 0.25, x1, b.y + b.height * 0.85]);
+    raw.push({
+      left: Math.min(ax, bx) / index.pageWidth,
+      top: Math.min(ay, by) / index.pageHeight,
+      width: Math.abs(bx - ax) / index.pageWidth,
+      height: Math.abs(by - ay) / index.pageHeight,
+    });
+  }
+  // Join the pieces of one line into a single bar.
+  raw.sort((a, b) => a.top - b.top || a.left - b.left);
+  const lines: Rect[] = [];
+  for (const r of raw) {
+    const prev = lines[lines.length - 1];
+    if (prev && Math.abs(prev.top - r.top) < prev.height * 0.5 && r.left <= prev.left + prev.width + 0.03) {
+      const right = Math.max(prev.left + prev.width, r.left + r.width);
+      const bottom = Math.max(prev.top + prev.height, r.top + r.height);
+      prev.top = Math.min(prev.top, r.top);
+      prev.width = right - prev.left;
+      prev.height = bottom - prev.top;
+    } else {
+      lines.push({ ...r });
+    }
+  }
+  return lines;
+}
+
+/**
+ * Find quoted words in the paper. Looks on the given page first, then on the pages
+ * around it, because a page number from the model can be off by one or two.
+ */
+export async function locatePassage(doc: PDFDocumentProxy, pageNumber: number, quote: string): Promise<PassageSpot | null> {
+  if (lettersOnly(quote).length < 8) return null;
+  const order = [pageNumber];
+  for (let d = 1; d < doc.numPages; d++) order.push(pageNumber + d, pageNumber - d);
+  for (const p of order) {
+    if (p < 1 || p > doc.numPages) continue;
+    try {
+      const index = await indexPage(doc, p);
+      const hit = findInStream(index.stream, quote);
+      if (!hit) continue;
+      const rects = rectsFor(index, hit[0], hit[1]);
+      if (rects.length > 0) return { page: p, rects };
+    } catch {
+      // A page without readable text: keep looking.
+    }
+  }
+  return null;
+}

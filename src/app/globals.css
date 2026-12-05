@@ -11,13 +11,15 @@
   --color-line: #d6d1c4;
   --color-accent: #2a36c9;
   --color-accent-soft: #e4e6fb;
-  --color-right: #15803d;
-  --color-right-soft: #dcf5e3;
+  --color-pass: #15803d;
+  --color-pass-soft: #dcf5e3;
   --color-partial: #b45309;
   --color-partial-soft: #fdecc8;
   --color-wrong: #b91c1c;
   --color-wrong-soft: #fde2df;
   --color-flag: #f5b301;
+  /* Highlighter for passages to re-read: cyan, so it cannot be mistaken for the amber figure flag. */
+  --color-mark: #5fdcf2;
 
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;

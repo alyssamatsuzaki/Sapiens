@@ -2,13 +2,30 @@
 
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { locateLabel, type LabelSpot } from "@/lib/client/pdf";
+import { locateLabel, locatePassage, type LabelSpot, type Rect } from "@/lib/client/pdf";
+import type { Passage } from "@/lib/types";
 
 export interface FigureFocus {
   page: number;
   label: string;
   /** Changes on every request, so asking for the same figure twice scrolls twice. */
   nonce: number;
+  /** False when something else (a passage to re-read) should keep the scroll position. */
+  scroll: boolean;
+}
+
+/** The passages the reader was sent back to after a missed answer. */
+export interface PassageFocus {
+  items: Passage[];
+  /** Which one to scroll to. */
+  index: number;
+  nonce: number;
+}
+
+/** One passage as drawn on a page: its number in the list, and its boxes (null = the whole page). */
+interface Mark {
+  n: number;
+  rects: Rect[] | null;
 }
 
 interface PageSize {
@@ -32,9 +49,11 @@ function PdfPage(props: {
   cssWidth: number;
   root: HTMLElement | null;
   highlight: { label: string; spot: LabelSpot | null } | null;
+  marks: Mark[];
   register: (n: number, el: HTMLDivElement | null) => void;
 }) {
-  const { doc, number, size, cssWidth, root, highlight, register } = props;
+  const { doc, number, size, cssWidth, root, highlight, marks, register } = props;
+  const wholePage = marks.filter((m) => m.rects === null);
   const holder = useRef<HTMLDivElement | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const [near, setNear] = useState(false);
@@ -87,7 +106,7 @@ function PdfPage(props: {
       }}
       data-page={number}
       className={`relative mx-auto shrink-0 bg-white shadow-sm transition-shadow ${
-        highlight ? "ring-4 ring-flag" : "ring-1 ring-line"
+        highlight ? "ring-4 ring-flag" : wholePage.length > 0 ? "ring-4 ring-mark" : "ring-1 ring-line"
       }`}
       style={{ width: cssWidth, height: cssHeight }}
     >
@@ -95,6 +114,32 @@ function PdfPage(props: {
       <span className="absolute right-2 top-2 rounded bg-ink/70 px-1.5 py-0.5 text-xs font-medium text-white">
         {number}
       </span>
+      {marks.map((m) =>
+        (m.rects ?? []).map((r, i) => (
+          <div
+            key={`${m.n}-${i}`}
+            data-testid="passage-highlight"
+            className="pointer-events-none absolute rounded-sm bg-mark/55 mix-blend-multiply"
+            style={{ left: `${r.left * 100}%`, top: `${r.top * 100}%`, width: `${r.width * 100}%`, height: `${r.height * 100}%` }}
+          />
+        )),
+      )}
+      {marks.map((m) =>
+        m.rects && m.rects.length > 0 ? (
+          <span
+            key={`badge-${m.n}`}
+            className="pointer-events-none absolute left-1 flex h-6 w-6 -translate-y-1/4 items-center justify-center rounded-full bg-ink text-sm font-bold text-white ring-2 ring-mark"
+            style={{ top: `${m.rects[0].top * 100}%` }}
+          >
+            {m.n}
+          </span>
+        ) : null,
+      )}
+      {wholePage.length > 0 && (
+        <div className="pointer-events-none absolute left-0 top-9 rounded-r-md bg-mark px-2 py-1 text-sm font-bold text-ink" data-testid="page-mark">
+          {wholePage.map((m) => m.n).join(", ")} · Re-read this page
+        </div>
+      )}
       {highlight?.spot && (
         <div
           className="pointer-events-none absolute inset-x-0 border-y-2 border-flag bg-flag/25 mix-blend-multiply"
@@ -119,8 +164,9 @@ export default function PdfPane(props: {
   /** Shown instead of the pages when the browser could not open the PDF. */
   problem: string | null;
   focus: FigureFocus | null;
+  passages: PassageFocus | null;
 }) {
-  const { doc, fileName, problem, focus } = props;
+  const { doc, fileName, problem, focus, passages } = props;
   const scroller = useRef<HTMLDivElement | null>(null);
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const pageEls = useRef(new Map<number, HTMLDivElement>());
@@ -128,6 +174,8 @@ export default function PdfPane(props: {
   const [paneWidth, setPaneWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [spot, setSpot] = useState<{ nonce: number; spot: LabelSpot | null } | null>(null);
+  /** Where each passage was found: its real page and its boxes, or just the page it was said to be on. */
+  const [found, setFound] = useState<{ nonce: number; spots: { page: number; rects: Rect[] | null }[] } | null>(null);
 
   const register = useCallback((n: number, el: HTMLDivElement | null) => {
     if (el) pageEls.current.set(n, el);
@@ -183,11 +231,11 @@ export default function PdfPane(props: {
   useEffect(() => {
     if (!focus || !doc || !ready || !focusPage) return;
     let cancelled = false;
-    scrollToFocus(null);
-    void locateLabel(doc, focusPage, focus.label).then((found) => {
+    if (focus.scroll) scrollToFocus(null);
+    void locateLabel(doc, focusPage, focus.label).then((caption) => {
       if (cancelled) return;
-      setSpot({ nonce: focus.nonce, spot: found });
-      if (found) scrollToFocus(found);
+      setSpot({ nonce: focus.nonce, spot: caption });
+      if (caption && focus.scroll) scrollToFocus(caption);
     });
     return () => {
       cancelled = true;
@@ -197,6 +245,41 @@ export default function PdfPane(props: {
   }, [focus?.nonce, doc, ready]);
 
   const currentSpot = focus && spot?.nonce === focus.nonce ? spot.spot : null;
+
+  const scrollToPassage = useCallback((target: { page: number; rects: Rect[] | null } | undefined) => {
+    const el = scroller.current;
+    const pageEl = target ? pageEls.current.get(target.page) : null;
+    if (!el || !pageEl || !target) return;
+    const first = target.rects?.[0];
+    const top = first ? pageEl.offsetTop + first.top * pageEl.offsetHeight - el.clientHeight * 0.3 : pageEl.offsetTop - GAP;
+    el.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  }, []);
+
+  // Find and highlight the passages the reader was sent back to, and scroll to the chosen one.
+  useEffect(() => {
+    if (!passages || !doc || !ready) return;
+    let cancelled = false;
+    const clamp = (p: number) => Math.min(Math.max(1, p), doc.numPages);
+    void Promise.all(
+      passages.items.map(async (item) => {
+        const hit = item.quote ? await locatePassage(doc, clamp(item.page), item.quote) : null;
+        return hit ? { page: hit.page, rects: hit.rects } : { page: clamp(item.page), rects: null };
+      }),
+    ).then((spots) => {
+      if (cancelled) return;
+      setFound({ nonce: passages.nonce, spots });
+      // Wait a frame so the highlighted page is laid out before scrolling to it.
+      requestAnimationFrame(() => scrollToPassage(spots[passages.index] ?? spots[0]));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [passages?.nonce, doc, ready]);
+
+  const spots = passages && found?.nonce === passages.nonce ? found.spots : [];
+  const marksFor = (page: number): Mark[] => spots.flatMap((sp, i) => (sp.page === page ? [{ n: i + 1, rects: sp.rects }] : []));
+  const passagePages = [...new Set(spots.map((sp) => sp.page))].sort((a, b) => a - b);
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-sunken" aria-label="Paper">
@@ -228,6 +311,27 @@ export default function PdfPane(props: {
           </button>
         </div>
       </div>
+
+      {passages && spots.length > 0 && (
+        <button
+          type="button"
+          key={`p-${passages.nonce}`}
+          onClick={() => scrollToPassage(spots[passages.index] ?? spots[0])}
+          className="flex shrink-0 animate-flag items-center gap-3 border-b-2 border-ink/20 bg-mark px-4 py-2.5 text-left text-ink"
+          title="Scroll back to the highlighted text"
+          data-testid="passage-banner"
+        >
+          <span className="text-2xl leading-none" aria-hidden>
+            ✎
+          </span>
+          <span className="text-xl font-bold">
+            {spots.some((sp) => sp.rects) ? "Re-read the highlighted text" : "Re-read this page"}
+          </span>
+          <span className="ml-auto text-sm font-semibold">
+            page{passagePages.length > 1 ? "s" : ""} {passagePages.join(", ")}
+          </span>
+        </button>
+      )}
 
       {focus && (
         <button
@@ -261,6 +365,7 @@ export default function PdfPane(props: {
                 cssWidth={cssWidth}
                 root={root}
                 register={register}
+                marks={marksFor(i + 1)}
                 highlight={focus && focusPage === i + 1 ? { label: focus.label, spot: currentSpot } : null}
               />
             ))}

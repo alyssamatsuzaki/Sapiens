@@ -40,7 +40,7 @@ export default function ReportScreen(props: { report: Report; onBack: () => void
   return (
     <div className="fixed inset-0 z-20 overflow-y-auto bg-paper" data-testid="report">
       <div className="mx-auto max-w-5xl px-8 py-10">
-        <p className={`text-lg font-bold uppercase tracking-[0.25em] ${understood ? "text-right" : "text-partial"}`}>
+        <p className={`text-lg font-bold uppercase tracking-[0.25em] ${understood ? "text-pass" : "text-partial"}`}>
           {understood ? "Session complete" : "Session ended early"}
         </p>
         <h1 className="mt-2 font-serif text-6xl leading-tight text-ink">
@@ -111,7 +111,7 @@ export default function ReportScreen(props: { report: Report; onBack: () => void
                 {b.page_refs.length > 0 && <span className="ml-2 text-sm text-faint">p. {b.page_refs.join(", ")}</span>}
               </span>
               <LevelBar level={b.level} required={b.required_level} state={stateOf(b)} />
-              <span className={`text-right text-sm font-bold uppercase tracking-wide ${b.met ? "text-right" : "text-wrong"}`}>
+              <span className={`text-right text-sm font-bold uppercase tracking-wide ${b.met ? "text-pass" : "text-wrong"}`}>
                 {b.met ? `✓ ${LEVEL_LABEL[b.level]}` : `✗ ${LEVEL_LABEL[b.level]} · needs ${LEVEL_LABEL[b.required_level]}`}
               </span>
             </li>
@@ -127,11 +127,18 @@ export default function ReportScreen(props: { report: Report; onBack: () => void
               <li key={c.turn} className="rounded-xl border border-line bg-surface px-5 py-4">
                 <p className="text-sm font-bold uppercase tracking-wide text-soft">
                   Turn {c.turn}
-                  {c.benchmark_title ? ` · ${c.benchmark_title}` : ""} · {VERDICT_WORD[c.verdict]}
+                  {c.benchmark_title ? ` · ${c.benchmark_title}` : ""} ·{" "}
+                  {c.kind === "hint" ? "Hint" : c.kind === "taught" ? "Taught" : VERDICT_WORD[c.verdict]}
                 </p>
                 <p className="mt-1 font-serif text-lg text-ink">{c.question}</p>
                 <p className="mt-1 text-base text-soft">You: {c.answer}</p>
                 <p className="mt-2 text-lg leading-snug">{c.correction}</p>
+                {c.look_at.length > 0 && (
+                  <p className="mt-2 text-base text-soft">
+                    <span className="font-bold text-ink">Re-read:</span>{" "}
+                    {c.look_at.map((x) => (x.quote ? `p. ${x.page} \u201C${x.quote}\u201D` : `p. ${x.page}`)).join("; ")}
+                  </p>
+                )}
               </li>
             ))}
           </ol>

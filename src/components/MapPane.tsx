@@ -14,14 +14,14 @@ const STATE_TEXT: Record<BenchmarkState, string> = {
   locked: "text-faint",
   in_progress: "text-accent",
   needs_retest: "text-partial",
-  passed: "text-right",
+  passed: "text-pass",
 };
 
 const FILL: Record<BenchmarkState, string> = {
   locked: "bg-faint",
   in_progress: "bg-accent",
   needs_retest: "bg-partial",
-  passed: "bg-right",
+  passed: "bg-pass",
 };
 
 /** Four segments: recall, explain, apply, critique. Segments past the required level are faint. */
@@ -101,7 +101,7 @@ export default function MapPane(props: { map: PublicMap | null; askingId: string
           </span>
           <div className="mb-1.5 h-3 flex-1 overflow-hidden rounded-full bg-sunken">
             <div
-              className="h-full rounded-full bg-right transition-[width] duration-700"
+              className="h-full rounded-full bg-pass transition-[width] duration-700"
               style={{ width: `${map ? map.percent : 0}%` }}
             />
           </div>

@@ -5,10 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiFailure, ingest, sendTurn, type TurnPayload } from "@/lib/client/api";
 import { openPdf } from "@/lib/client/pdf";
 import { MAX_PDF_BYTES, MAX_PDF_PAGES } from "@/lib/constants";
-import type { FigureRef, PublicMap, PublicQuestion, Report, UserLevel } from "@/lib/types";
+import type { FigureRef, Passage, PublicMap, PublicQuestion, Report, UserLevel } from "@/lib/types";
 import ChatPane, { type ThreadItem } from "./ChatPane";
 import MapPane from "./MapPane";
-import PdfPane, { type FigureFocus } from "./PdfPane";
+import PdfPane, { type FigureFocus, type PassageFocus } from "./PdfPane";
 import ReportScreen from "./ReportScreen";
 import UploadScreen from "./UploadScreen";
 
@@ -48,6 +48,7 @@ export default function ProberApp() {
   const [turnError, setTurnError] = useState<string | null>(null);
   const [failed, setFailed] = useState<TurnPayload | null>(null);
   const [focus, setFocus] = useState<FigureFocus | null>(null);
+  const [passages, setPassages] = useState<PassageFocus | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [showReport, setShowReport] = useState(false);
 
@@ -55,8 +56,12 @@ export default function ProberApp() {
   const run = useRef(0);
   const docRef = useRef<PDFDocumentProxy | null>(null);
 
-  const showFigure = useCallback((f: FigureRef | null) => {
-    setFocus(f ? { page: f.page, label: f.label, nonce: ++nonce.current } : null);
+  const showFigure = useCallback((f: FigureRef | null, scroll = true) => {
+    setFocus(f ? { page: f.page, label: f.label, nonce: ++nonce.current, scroll } : null);
+  }, []);
+
+  const showPassages = useCallback((items: Passage[], index = 0) => {
+    setPassages(items.length > 0 ? { items, index, nonce: ++nonce.current } : null);
   }, []);
 
   // Cosmetic progress while the paper is read: one model call, typically under a minute.
@@ -89,6 +94,7 @@ export default function ProberApp() {
     setTurnError(null);
     setFailed(null);
     setFocus(null);
+    setPassages(null);
     setReport(null);
     setShowReport(false);
     setSeconds(0);
@@ -165,7 +171,10 @@ export default function ProberApp() {
           setTurns(turn.n);
           setUserLevel(turn.estimated_user_level);
           setQuestion(turn.next_question);
-          showFigure(turn.next_question?.figure_ref ?? null);
+          // After a missed answer the paper scrolls to the text to re-read. The next
+          // question's figure is still flagged, one click away.
+          showPassages(turn.look_at);
+          showFigure(turn.next_question?.figure_ref ?? null, turn.look_at.length === 0);
         }
         if (res.report) {
           setReport(res.report);
@@ -181,7 +190,7 @@ export default function ProberApp() {
         if (run.current === mine) setThinking(false);
       }
     },
-    [sessionId, thinking, showFigure],
+    [sessionId, thinking, showFigure, showPassages],
   );
 
   if (phase === "upload") return <UploadScreen error={uploadError} onFile={start} />;
@@ -215,7 +224,7 @@ export default function ProberApp() {
       </header>
 
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(17rem,0.5fr)]">
-        <PdfPane doc={doc} fileName={fileName} problem={pdfProblem} focus={focus} />
+        <PdfPane doc={doc} fileName={fileName} problem={pdfProblem} focus={focus} passages={passages} />
         <ChatPane
           thread={thread}
           map={map}
@@ -229,6 +238,7 @@ export default function ProberApp() {
           onGiveUp={() => void submit({ give_up: true })}
           onRetry={() => failed && void submit(failed, true)}
           onShowFigure={showFigure}
+          onShowPassages={showPassages}
           onOpenReport={() => setShowReport(true)}
         />
         <MapPane map={map} askingId={question?.benchmark_id ?? null} />

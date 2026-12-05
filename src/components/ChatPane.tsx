@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MAX_ANSWER_CHARS } from "@/lib/constants";
 import { CATEGORY_LABEL, LEVEL_LABEL } from "@/lib/types";
-import type { FigureRef, PublicMap, PublicQuestion, PublicTurn } from "@/lib/types";
+import type { FigureRef, Passage, PublicMap, PublicQuestion, PublicTurn } from "@/lib/types";
 import { figureName } from "./PdfPane";
 
 export type ThreadItem =
@@ -13,7 +13,7 @@ export type ThreadItem =
 
 function Chip(props: { tone: "right" | "partial" | "wrong" | "neutral"; children: React.ReactNode }) {
   const tone = {
-    right: "bg-right text-white",
+    right: "bg-pass text-white",
     partial: "bg-partial text-white",
     wrong: "bg-wrong text-white",
     neutral: "bg-soft text-white",
@@ -56,7 +56,7 @@ function gradeTags(turn: PublicTurn, map: PublicMap | null) {
     const name = b ? CATEGORY_LABEL[b.category] : "Benchmark";
     if (g.status === "advanced") {
       out.push(
-        <Tag key={g.benchmark_id} className="border-right bg-right-soft text-right">
+        <Tag key={g.benchmark_id} className="border-pass bg-pass-soft text-pass">
           ▲ {name}: {LEVEL_LABEL[g.new_level]}
         </Tag>,
       );
@@ -80,6 +80,36 @@ function FigureButton(props: { figure: FigureRef; onShow: (f: FigureRef) => void
     >
       <span aria-hidden>☞</span> {figureName(props.figure.label)} · page {props.figure.page}
     </button>
+  );
+}
+
+/** The passages to re-read after a missed answer. Each one scrolls the paper to its highlight. */
+function LookAt(props: { items: Passage[]; onShow: (items: Passage[], index: number) => void }) {
+  if (props.items.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-lg border-2 border-ink/15 bg-mark/25 p-3" data-testid="look-at">
+      <p className="text-sm font-bold uppercase tracking-wide text-ink">Re-read in the paper (highlighted)</p>
+      <ul className="mt-2 space-y-2">
+        {props.items.map((item, i) => (
+          <li key={i}>
+            <button
+              type="button"
+              onClick={() => props.onShow(props.items, i)}
+              className="flex w-full items-start gap-2 rounded-md bg-surface px-3 py-2 text-left hover:bg-mark/30"
+              title="Show this passage in the paper"
+            >
+              <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-sm font-bold text-white">
+                {i + 1}
+              </span>
+              <span className="min-w-0 text-base leading-snug">
+                <span className="font-bold">Page {item.page}</span>
+                {item.quote && <span className="text-soft"> · &ldquo;{item.quote.length > 150 ? `${item.quote.slice(0, 150)}…` : item.quote}&rdquo;</span>}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -121,6 +151,7 @@ export default function ChatPane(props: {
   onGiveUp: () => void;
   onRetry: () => void;
   onShowFigure: (f: FigureRef) => void;
+  onShowPassages: (items: Passage[], index: number) => void;
   onOpenReport: () => void;
 }) {
   const { thread, map, thinking, readingLabel, error, canRetry, ended } = props;
@@ -183,6 +214,7 @@ export default function ChatPane(props: {
                 <p className="mt-3 text-lg leading-relaxed text-ink" data-testid="correction">
                   {turn.correction}
                 </p>
+                <LookAt items={turn.look_at} onShow={props.onShowPassages} />
                 {turn.next_question && (
                   <div className="mt-4 border-t border-line pt-1">
                     <QuestionText question={turn.next_question} onShow={props.onShowFigure} />
@@ -211,12 +243,12 @@ export default function ChatPane(props: {
           )}
 
           {ended && (
-            <div className="animate-rise rounded-xl border-2 border-right bg-right-soft p-5 text-center">
+            <div className="animate-rise rounded-xl border-2 border-pass bg-pass-soft p-5 text-center">
               <p className="text-lg font-semibold">This session is over.</p>
               <button
                 type="button"
                 onClick={props.onOpenReport}
-                className="mt-3 rounded-md bg-right px-5 py-2 text-lg font-bold text-white hover:brightness-110"
+                className="mt-3 rounded-md bg-pass px-5 py-2 text-lg font-bold text-white hover:brightness-110"
               >
                 Open the report
               </button>
